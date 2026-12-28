@@ -1,15 +1,35 @@
 {
-  "updatedAt": "2026-12-28T21:56:29.919Z",
+  "updatedAt": "2026-12-28T22:25:38.000Z",
   "men": {
     "label": "الذكور",
-    "roster": [],
+    "roster": [
+      { "name": "بوزيان بدر الدين", "wilaya": "تبسة", "present": true },
+      { "name": "بهلول نعمان", "wilaya": "تبسة", "present": true },
+      { "name": "بوساحية السايح", "wilaya": "تبسة", "present": true },
+      { "name": "دري سليمان", "wilaya": "المسيلة", "present": true },
+      { "name": "مختار لجلط", "wilaya": "الجلفة", "present": true },
+      { "name": "وشن زكريا", "wilaya": "برج بوعريريج", "present": true },
+      { "name": "تدرانت زهير", "wilaya": "الخروبة", "present": true },
+      { "name": "شنان حسام الدين", "wilaya": "البويرة", "present": true },
+      { "name": "طهراوي دومة علي", "wilaya": "الشلف", "present": true },
+      { "name": "غيلوبي امام بركات", "wilaya": "بسكرة", "present": true },
+      { "name": "ارزاق بوعناني", "wilaya": "سعيدة", "present": true }
+    ],
     "groups": [],
     "knockout": {},
     "drawMeta": null
   },
   "women": {
     "label": "الإناث",
-    "roster": [],
+    "roster": [
+      { "name": "دحماني شيماء", "wilaya": "المسيلة", "present": true },
+      { "name": "سالمي زهرة", "wilaya": "المسيلة", "present": true },
+      { "name": "مقري زهيرة", "wilaya": "عين تيموشنت", "present": true },
+      { "name": "رحماني زاوية", "wilaya": "عين تيموشنت", "present": true },
+      { "name": "زرهوني ايمان", "wilaya": "عين تيموشنت", "present": true },
+      { "name": "بن جارة اسماء", "wilaya": "تقرت", "present": true },
+      { "name": "لخشاخش صليحة", "wilaya": "تقرت", "present": true }
+    ],
     "groups": [],
     "knockout": {},
     "drawMeta": null
