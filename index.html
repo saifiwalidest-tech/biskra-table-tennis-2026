@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>دورة تنس الطاولة – المجموعات والإقصائيات | بسكرة ديسمبر 2026</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="hero">
+    <div class="container hero-inner">
+      <div class="hero-brand">
+        <div class="sport-mark" aria-hidden="true">🏓</div>
+        <div>
+          <p class="eyebrow">المهرجان الوطني للتميز العلمي والثقافي والرياضي • بسكرة • ديسمبر 2026</p>
+          <h1>دورة تنس الطاولة – نظام المجموعات ثم الإقصائيات</h1>
+          <p class="subtitle">
+            منافسة منفصلة للذكور والإناث. تأكد من الحضور في تبويب «اللاعبون» ثم أجرِ القرعة الإلكترونية أمام الحضور.
+          </p>
+        </div>
+      </div>
+
+      <div class="hero-actions no-print">
+        <button id="btn-share-qr" class="btn btn-light" type="button">📱 كود QR</button>
+        <button id="btn-owner-auth" class="btn btn-accent" type="button">🔐 دخول المالك</button>
+        <button id="btn-publish" class="btn btn-primary owner-only" type="button">☁️ حفظ ونشر للجميع</button>
+        <button id="btn-refresh" class="btn btn-light" type="button">↻ تحديث النتائج</button>
+        <button id="btn-export" class="btn btn-light" type="button">تصدير JSON</button>
+        <label class="btn btn-light file-label owner-only">
+          استيراد JSON
+          <input id="input-import" type="file" accept="application/json" hidden />
+        </label>
+        <button id="btn-print" class="btn btn-light" type="button">طباعة / PDF</button>
+        <button id="btn-reset" class="btn btn-danger-outline owner-only" type="button">إعادة ضبط</button>
+      </div>
+    </div>
+
+    <div class="container mode-banner no-print" id="mode-banner">
+      <span id="mode-text">👁️ وضع المشاهدة فقط — التعديل متاح لصاحب المشروع فقط.</span>
+      <span id="sync-meta" class="sync-meta"></span>
+    </div>
+
+    <div class="container hero-controls no-print">
+      <div class="segmented" role="tablist" aria-label="الفئة">
+        <button class="seg-btn active" data-division="men" role="tab" aria-selected="true">
+          الذكور <span class="badge" id="badge-men">0</span>
+        </button>
+        <button class="seg-btn" data-division="women" role="tab" aria-selected="false">
+          الإناث <span class="badge" id="badge-women">0</span>
+        </button>
+      </div>
+
+      <nav class="tabs" role="tablist" aria-label="الأقسام">
+        <button class="tab-btn active" data-view="roster" role="tab">📋 اللاعبون والقرعة</button>
+        <button class="tab-btn" data-view="groups" role="tab">المجموعات والجولات</button>
+        <button class="tab-btn" data-view="qualifiers" role="tab">المتأهلون (أفضل 2)</button>
+        <button class="tab-btn" data-view="knockout" role="tab">الأدوار الإقصائية (8)</button>
+        <button class="tab-btn" data-view="rules" role="tab">القواعد</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container main">
+    <section id="stats-strip" class="stats-strip" aria-label="إحصائيات الدورة"></section>
+
+    <section id="view-roster" class="view active"></section>
+    <section id="view-groups" class="view"></section>
+    <section id="view-qualifiers" class="view"></section>
+    <section id="view-knockout" class="view"></section>
+    <section id="view-rules" class="view">
+      <div class="card rules-card">
+        <h2>نظام بطولة تنس الطاولة (وفق قواعد ITTF)</h2>
+        <div class="rules-grid">
+          <div class="rule-item">
+            <h3>1. تأكيد الحضور والقرعة</h3>
+            <p>قبل بدء الدورة تُسجّل الأسماء وتُؤكَّد حالة الحضور (<strong>حاضر / غائب</strong>) في تبويب «اللاعبون والقرعة». تدخل الأسماء الحاضرة فقط في القرعة الإلكترونية العشوائية (<code>crypto.getRandomValues</code>).</p>
+          </div>
+          <div class="rule-item">
+            <h3>2. احتساب النتائج (الأفضل من 5 أشواط)</h3>
+            <p>الفوز في المباراة = <strong>2</strong> نقطة، الخسارة = <strong>1</strong> نقطة (نتائج الأشواط: <code>3-0</code>، <code>3-1</code>، <code>3-2</code>). تُحسب الأشواط المسجّلة (له) والمستقبلة (عليه) وفارق الأشواط تلقائيًا.</p>
+          </div>
+          <div class="rule-item">
+            <h3>3. كسر التعادل داخل المجموعة</h3>
+            <ol>
+              <li>مجموع النقاط.</li>
+              <li>المواجهة المباشرة (عند تعادل لاعبين).</li>
+              <li>فارق الأشواط (له − عليه).</li>
+              <li>عدد الأشواط المسجّلة (له).</li>
+            </ol>
+          </div>
+          <div class="rule-item">
+            <h3>4. التأهل والأدوار الإقصائية + الحماية</h3>
+            <p>يتأهل متصدر كل مجموعة ويُكمل أفضل أصحاب المركز الثاني العدد إلى <strong>8 متأهلين</strong> (`#1×#8`, `#4×#5`, `#2×#7`, `#3×#6`). الموقع للقراءة فقط لكل الزوار ولا يعدّل النتائج إلا صاحب المستودع عبر رمز GitHub.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <section class="container share-section" aria-label="مشاركة الموقع عبر كود QR">
+    <div class="card share-card">
+      <img src="qr.svg" alt="كود QR لرابط دورة تنس الطاولة بسكرة 2026" class="share-qr-img" width="124" height="124" />
+      <div class="share-info">
+        <h2>شارك موقع الدورة بسهولة</h2>
+        <p class="share-desc">امسح كود QR بهاتفك لفتح جدول المجموعات والنتائج المباشرة، أو انسخ الرابط ونزّل الصورة للطباعة.</p>
+        <code class="share-url" dir="ltr">https://saifiwalidest-tech.github.io/biskra-table-tennis-2026/</code>
+        <div class="share-actions no-print">
+          <button id="btn-copy-link" class="btn btn-primary" type="button">📋 نسخ الرابط</button>
+          <a href="qr.png" download="biskra-table-tennis-2026-qr.png" class="btn btn-outline">⬇️ تحميل QR (PNG)</a>
+          <a href="qr.svg" download="biskra-table-tennis-2026-qr.svg" class="btn btn-outline">⬇️ تحميل SVG</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <div class="container">
+      <span>المهرجان الوطني للتميز العلمي والثقافي والرياضي — بسكرة، ديسمبر 2026</span>
+      <span class="footer-dot">•</span>
+      <span>نظام إدارة دورة تنس الطاولة (المجموعات + الإقصائيات)</span>
+    </div>
+  </footer>
+
+  <!-- QR Share Modal -->
+  <div id="qr-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
+    <div class="modal-card qr-modal-card">
+      <h2 id="qr-modal-title">📱 كود QR لنشر الموقع</h2>
+      <p class="modal-desc">وجّه كاميرا الهاتف نحو الكود لفتح النتائج المباشرة فورًا.</p>
+      <img src="qr.svg" alt="كود QR لرابط دورة تنس الطاولة بسكرة 2026" class="qr-modal-img" width="240" height="240" />
+      <code class="share-url qr-modal-url" dir="ltr">https://saifiwalidest-tech.github.io/biskra-table-tennis-2026/</code>
+      <div class="modal-actions qr-modal-actions">
+        <button id="btn-modal-copy-link" class="btn btn-primary" type="button">📋 نسخ الرابط</button>
+        <a href="qr.png" download="biskra-table-tennis-2026-qr.png" class="btn btn-outline">⬇️ تحميل QR</a>
+        <button id="btn-qr-close" class="btn btn-outline" type="button">إغلاق</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Owner Login Modal -->
+  <div id="owner-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="owner-modal-title">
+    <div class="modal-card">
+      <h2 id="owner-modal-title">🔐 دخول صاحب المشروع</h2>
+      <p class="modal-desc">
+        أدخل رمز وصول GitHub الخاص بحسابك (<code>saifiwalidest-tech</code>) لتفعيل وضع التعديل والنشر من هذا الجهاز فقط.
+        يُحفظ الرمز محليًا على جهازك ولا يُرفع إلى أي خادم.
+      </p>
+      <input id="owner-token-input" type="password" dir="ltr" placeholder="github_pat_... أو ghp_..." autocomplete="off" />
+      <p id="owner-error" class="modal-error"></p>
+      <div class="modal-actions">
+        <button id="btn-owner-confirm" class="btn btn-primary" type="button">تحقق وتفعيل التعديل</button>
+        <button id="btn-owner-cancel" class="btn btn-outline" type="button">إلغاء</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
