@@ -1,13 +1,19 @@
 (() => {
   const REPO_OWNER = "saifiwalidest-tech";
   const REPO_NAME = "biskra-table-tennis-2026";
+  const OWNER_EMAIL = "saifiwalidest@gmail.com";
   const STATE_PATH = "state.json";
+  const CHAT_PATH = "chat.json";
   const TOKEN_KEY = "biskra_tt_owner_token_v1";
   const DRAFT_KEY = "biskra_tt_owner_draft_v1";
+  const VISITOR_ID_KEY = "biskra_tt_visitor_id_v1";
+  const VISITOR_PROFILE_KEY = "biskra_tt_visitor_profile_v1";
+  const LOCAL_CHAT_KEY = "biskra_tt_chat_local_v1";
   const ARABIC_LETTERS = ["أ", "ب", "ج", "د", "ه", "و", "ز", "ح", "ط", "ي", "ك", "ل"];
   const SET_SCORES = ["3-0", "3-1", "3-2", "2-3", "1-3", "0-3"];
 
   let state = createEmptyState();
+  let chatState = { updatedAt: null, webhookUrl: "", bannedVisitorIds: [], messages: [] };
   let activeDivision = "men";
   let activeView = "roster";
   let ownerToken = localStorage.getItem(TOKEN_KEY) || "";
@@ -15,11 +21,40 @@
   let dirty = false;
   let lastUpdated = null;
   let isDrawing = false;
+  let broadcastDrawEnabled = true;
+  let lastSeenLiveRunKey = "";
+  let pendingConfirmAction = null;
+  let soundEnabled = true;
+
+  function getOrCreateVisitorId() {
+    let id = localStorage.getItem(VISITOR_ID_KEY);
+    if (!id) {
+      const b = new Uint8Array(6);
+      crypto.getRandomValues(b);
+      id = "V-" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("").toUpperCase();
+      localStorage.setItem(VISITOR_ID_KEY, id);
+    }
+    return id;
+  }
+
+  function collectVisitorMeta(contactInput = "") {
+    return {
+      visitorId: getOrCreateVisitorId(),
+      contact: String(contactInput || "").trim(),
+      userAgent: navigator.userAgent || "",
+      platform: navigator.platform || "",
+      language: navigator.language || "",
+      screen: `${window.screen?.width || 0}x${window.screen?.height || 0}`,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "",
+      referrer: document.referrer ? "رابط خارجي" : "دخول مباشر",
+      capturedAt: new Date().toISOString(),
+    };
+  }
 
   function createEmptyState() {
     return {
-      men: { label: "الذكور", roster: [], groups: [], knockout: {}, drawMeta: null },
-      women: { label: "الإناث", roster: [], groups: [], knockout: {}, drawMeta: null },
+      men: { label: "الذكور", roster: [], groups: [], knockout: {}, drawMeta: null, deletedPlayers: [], drawLive: null },
+      women: { label: "الإناث", roster: [], groups: [], knockout: {}, drawMeta: null, deletedPlayers: [], drawLive: null },
     };
   }
 
@@ -39,6 +74,8 @@
       groups: Array.isArray(div?.groups) ? div.groups : [],
       knockout: div?.knockout && typeof div.knockout === "object" ? div.knockout : {},
       drawMeta: div?.drawMeta || null,
+      deletedPlayers: Array.isArray(div?.deletedPlayers) ? div.deletedPlayers : [],
+      drawLive: div?.drawLive && typeof div.drawLive === "object" ? div.drawLive : null,
     };
   }
 
@@ -51,8 +88,8 @@
     if (isOwner) {
       authBtn.textContent = "🔓 خروج المالك";
       modeText.textContent = dirty
-        ? "✏️ وضع المالك — لديك تعديلات غير منشورة (اضغط «حفظ ونشر للجميع»)."
-        : "✏️ وضع المالك مفعّل — يمكنك تسجيل الحضور وإجراء القرعة ونشر النتائج.";
+        ? `✏️ وضع المالك (${OWNER_EMAIL}) — لديك تعديلات غير منشورة (اضغط «حفظ ونشر للجميع»).`
+        : `✏️ وضع المالك مفعّل (${OWNER_EMAIL}) — يمكنك إدارة اللاعبين والبث المباشر ومراجعة بيانات الدردشة.`;
     } else {
       authBtn.textContent = "🔐 دخول المالك";
       modeText.textContent = "👁️ وضع المشاهدة فقط — التعديل متاح لصاحب المشروع فقط.";
@@ -75,7 +112,7 @@
     el.textContent = msg;
     el.classList.add("show");
     clearTimeout(showToast._timer);
-    showToast._timer = setTimeout(() => el.classList.remove("show"), 2600);
+    showToast._timer = setTimeout(() => el.classList.remove("show"), 2800);
   }
 
   function esc(str) {
@@ -86,11 +123,84 @@
       .replace(/"/g, "&quot;");
   }
 
+  function normWilaya(w) {
+    return String(w || "").trim().replace(/\s+/g, " ").toLowerCase();
+  }
+
   function utf8ToBase64(str) {
     const bytes = new TextEncoder().encode(str);
     let binary = "";
     for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
     return btoa(binary);
+  }
+
+  // Gentle chime via Web Audio API
+  function playChime(freq = 587, duration = 0.09) {
+    if (!soundEnabled) return;
+    try {
+      const ctx = playChime._ctx || new (window.AudioContext || window.webkitAudioContext)();
+      playChime._ctx = ctx;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.06, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + duration);
+    } catch {
+      // audio blocked or unavailable
+    }
+  }
+
+  // Confetti burst celebration
+  function launchConfetti() {
+    const canvas = document.getElementById("confetti-canvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    const colors = ["#0ea5e9", "#ea580c", "#fbbf24", "#22c55e", "#ef4444", "#ffffff"];
+    const pieces = Array.from({ length: 110 }, () => ({
+      x: Math.random() * canvas.width,
+      y: -20 - Math.random() * 140,
+      w: 6 + Math.random() * 7,
+      h: 4 + Math.random() * 6,
+      vx: -3 + Math.random() * 6,
+      vy: 3 + Math.random() * 5,
+      rot: Math.random() * Math.PI * 2,
+      vr: -0.15 + Math.random() * 0.3,
+      color: colors[Math.floor(Math.random() * colors.length)],
+    }));
+    let frames = 0;
+    function step() {
+      frames++;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      for (const p of pieces) {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.rot += p.vr;
+        p.vy += 0.06;
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+        ctx.restore();
+      }
+      if (frames < 140) requestAnimationFrame(step);
+      else ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    requestAnimationFrame(step);
+  }
+
+  function openConfirmModal(msg, infoHtml, onConfirm) {
+    document.getElementById("confirm-modal-msg").textContent = msg;
+    document.getElementById("confirm-modal-info").innerHTML = infoHtml;
+    pendingConfirmAction = onConfirm;
+    document.getElementById("confirm-modal").classList.remove("hidden");
   }
 
   async function verifyOwnerToken(token) {
@@ -108,7 +218,7 @@
     }
   }
 
-  async function fetchOfficialState(showMsg = false) {
+  async function fetchOfficialState(showMsg = false, isPoll = false) {
     const ts = Date.now();
     const urls = [
       `https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/main/${STATE_PATH}?t=${ts}`,
@@ -120,11 +230,32 @@
         if (!res.ok) continue;
         const data = await res.json();
         if (data && data.men && data.women) {
+          if (isPoll && dirty && isOwner) return true;
+          const prevMenLive = state.men.drawLive?.runId + ":" + state.men.drawLive?.currentIndex;
+          const prevWomenLive = state.women.drawLive?.runId + ":" + state.women.drawLive?.currentIndex;
           state = { men: normalizeDivision(data.men), women: normalizeDivision(data.women) };
           lastUpdated = data.updatedAt || null;
-          dirty = false;
-          render();
-          setOwnerUI();
+          if (!isPoll) dirty = false;
+
+          const activeLive = state.men.drawLive?.active ? "men" : state.women.drawLive?.active ? "women" : null;
+          const alertBar = document.getElementById("live-alert-bar");
+          if (alertBar) alertBar.classList.toggle("hidden", !activeLive);
+
+          const curKey = activeLive ? `${activeLive}:${state[activeLive].drawLive.runId}:${state[activeLive].drawLive.currentIndex}` : "";
+          const changed =
+            prevMenLive !== state.men.drawLive?.runId + ":" + state.men.drawLive?.currentIndex ||
+            prevWomenLive !== state.women.drawLive?.runId + ":" + state.women.drawLive?.currentIndex;
+
+          if (isPoll && activeLive && curKey !== lastSeenLiveRunKey) {
+            lastSeenLiveRunKey = curKey;
+            playChime(660, 0.1);
+            if (state[activeLive].drawLive.phase === "done") launchConfetti();
+          }
+
+          if (!isPoll || changed) {
+            render();
+            setOwnerUI();
+          }
           if (showMsg) showToast("تم تحديث النتائج الرسمية.");
           return true;
         }
@@ -132,65 +263,174 @@
         // try next fallback
       }
     }
-    render();
-    setOwnerUI();
+    if (!isPoll) {
+      render();
+      setOwnerUI();
+    }
     return false;
   }
 
-  async function publishStateToGitHub() {
-    if (!isOwner || !ownerToken) return showToast("سجّل الدخول كمالك أولًا.");
-    const btn = document.getElementById("btn-publish");
-    btn.disabled = true;
-    btn.textContent = "⏳ جارٍ النشر...";
-    try {
-      const apiUrl = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/contents/${STATE_PATH}`;
-      let sha;
-      const getRes = await fetch(`${apiUrl}?t=${Date.now()}`, {
-        headers: { Authorization: `token ${ownerToken}`, Accept: "application/vnd.github+json" },
-        cache: "no-store",
-      });
-      if (getRes.ok) sha = (await getRes.json()).sha;
+  async function publishFileToGitHub(filePath, jsonObject, commitMsg) {
+    const apiUrl = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/contents/${filePath}`;
+    let sha;
+    const getRes = await fetch(`${apiUrl}?t=${Date.now()}`, {
+      headers: { Authorization: `token ${ownerToken}`, Accept: "application/vnd.github+json" },
+      cache: "no-store",
+    });
+    if (getRes.ok) sha = (await getRes.json()).sha;
 
+    const payload = JSON.stringify(jsonObject, null, 2);
+    const putRes = await fetch(apiUrl, {
+      method: "PUT",
+      headers: {
+        Authorization: `token ${ownerToken}`,
+        Accept: "application/vnd.github+json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        message: commitMsg,
+        content: utf8ToBase64(payload),
+        ...(sha ? { sha } : {}),
+        branch: "main",
+      }),
+    });
+    if (!putRes.ok) {
+      const err = await putRes.json().catch(() => ({}));
+      throw new Error(err.message || `HTTP ${putRes.status}`);
+    }
+    return true;
+  }
+
+  async function publishStateToGitHub(silent = false) {
+    if (!isOwner || !ownerToken) {
+      if (!silent) showToast("سجّل الدخول كمالك أولًا.");
+      return false;
+    }
+    const btn = document.getElementById("btn-publish");
+    if (!silent && btn) {
+      btn.disabled = true;
+      btn.textContent = "⏳ جارٍ النشر...";
+    }
+    try {
       const updatedAt = new Date().toISOString();
-      const payload = JSON.stringify({ updatedAt, men: state.men, women: state.women }, null, 2);
-      const putRes = await fetch(apiUrl, {
-        method: "PUT",
-        headers: {
-          Authorization: `token ${ownerToken}`,
-          Accept: "application/vnd.github+json",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          message: `chore: update official table tennis results (${updatedAt.slice(0, 16)})`,
-          content: utf8ToBase64(payload),
-          ...(sha ? { sha } : {}),
-          branch: "main",
-        }),
-      });
-      if (!putRes.ok) {
-        const err = await putRes.json().catch(() => ({}));
-        throw new Error(err.message || `HTTP ${putRes.status}`);
-      }
+      await publishFileToGitHub(
+        STATE_PATH,
+        { updatedAt, men: state.men, women: state.women },
+        `chore: update table tennis tournament (${updatedAt.slice(0, 16)})`
+      );
       lastUpdated = updatedAt;
       dirty = false;
       localStorage.removeItem(DRAFT_KEY);
       setOwnerUI();
-      showToast("✅ تم حفظ النتائج ونشرها لجميع المتصفحات!");
+      if (!silent) showToast("✅ تم حفظ النتائج ونشرها لجميع المتصفحات!");
+      return true;
     } catch (err) {
-      showToast(`تعذر النشر: ${err.message}`);
+      if (!silent) showToast(`تعذر النشر: ${err.message}`);
+      return false;
     } finally {
-      btn.disabled = false;
-      btn.textContent = "☁️ حفظ ونشر للجميع";
+      if (!silent && btn) {
+        btn.disabled = false;
+        btn.textContent = "☁️ حفظ ونشر للجميع";
+      }
     }
   }
 
+  // === Chat Persistence ===
+  function loadLocalChat() {
+    try {
+      return JSON.parse(localStorage.getItem(LOCAL_CHAT_KEY) || "[]");
+    } catch {
+      return [];
+    }
+  }
+
+  function saveLocalChat(msgs) {
+    localStorage.setItem(LOCAL_CHAT_KEY, JSON.stringify(msgs.slice(-200)));
+  }
+
+  function mergeMessages(remoteMsgs, localMsgs) {
+    const map = new Map();
+    for (const m of [...(remoteMsgs || []), ...(localMsgs || [])]) {
+      if (m && m.id) map.set(m.id, m);
+    }
+    return Array.from(map.values()).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  }
+
+  function updateChatBadges() {
+    const count = chatState.messages.length;
+    const b1 = document.getElementById("badge-chat");
+    const b2 = document.getElementById("chat-fab-badge");
+    if (b1) b1.textContent = count;
+    if (b2) b2.textContent = count;
+  }
+
+  async function fetchChatState() {
+    const ts = Date.now();
+    let remote = { updatedAt: null, webhookUrl: "", bannedVisitorIds: [], messages: [] };
+    for (const url of [`https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/main/${CHAT_PATH}?t=${ts}`, `./${CHAT_PATH}?t=${ts}`]) {
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (data && Array.isArray(data.messages)) {
+          remote = data;
+          break;
+        }
+      } catch {
+        // fallback
+      }
+    }
+    if (remote.webhookUrl) {
+      try {
+        const wRes = await fetch(`${remote.webhookUrl}${remote.webhookUrl.includes("?") ? "&" : "?"}action=list&t=${ts}`, { cache: "no-store" });
+        if (wRes.ok) {
+          const wData = await wRes.json();
+          if (Array.isArray(wData?.messages)) remote.messages = mergeMessages(remote.messages, wData.messages);
+        }
+      } catch {
+        // ignore webhook read failure
+      }
+    }
+    chatState = {
+      updatedAt: remote.updatedAt || null,
+      webhookUrl: remote.webhookUrl || "",
+      bannedVisitorIds: Array.isArray(remote.bannedVisitorIds) ? remote.bannedVisitorIds : [],
+      messages: mergeMessages(remote.messages, loadLocalChat()),
+    };
+    updateChatBadges();
+    if (activeView === "chat") renderChat();
+  }
+
+  async function publishChatToGitHub() {
+    if (!isOwner || !ownerToken) return showToast("سجّل الدخول كمالك أولًا.");
+    try {
+      const updatedAt = new Date().toISOString();
+      await publishFileToGitHub(
+        CHAT_PATH,
+        {
+          updatedAt,
+          webhookUrl: chatState.webhookUrl || "",
+          bannedVisitorIds: chatState.bannedVisitorIds || [],
+          messages: chatState.messages,
+        },
+        `chore: sync group chat (${updatedAt.slice(0, 16)})`
+      );
+      chatState.updatedAt = updatedAt;
+      saveLocalChat([]);
+      showToast("✅ تم نشر الدردشة وحفظها لجميع الزوار.");
+      renderChat();
+    } catch (err) {
+      showToast(`تعذر نشر الدردشة: ${err.message}`);
+    }
+  }
+
+  // === Scoring & Standings (ITTF) ===
   function parseScore(score) {
     if (!score || !/^\d+-\d+$/.test(score)) return null;
     const [a, b] = score.split("-").map(Number);
     return { a, b };
   }
 
-  // ITTF Scoring: Win = 2 pts, Loss = 1 pt; Tiebreaks: H2H (2-way) -> Set Diff -> Sets Won
   function computeGroupStandings(group) {
     const stats = {};
     for (const p of group.players) {
@@ -325,19 +565,69 @@
     return matches;
   }
 
-  function buildGroupsFromOrder(orderedPlayers, prefix) {
-    const numGroups = Math.max(1, Math.round(orderedPlayers.length / 4));
+  // Wilaya-aware cryptographically random assignment:
+  // Largest wilayas placed first; each player assigned to a group with fewest players from same wilaya (0 preferred) and smallest total size.
+  function planWilayaSeparatedDraw(players, numGroups) {
+    const byWilaya = new Map();
+    for (const p of cryptoShuffle(players)) {
+      const key = normWilaya(p.wilaya) || `__no_wilaya_${Math.random()}`;
+      if (!byWilaya.has(key)) byWilaya.set(key, []);
+      byWilaya.get(key).push(p);
+    }
+    const buckets = Array.from(byWilaya.entries()).sort((a, b) => b[1].length - a[1].length);
+    const groupCounts = Array.from({ length: numGroups }, () => ({ total: 0, wilayas: {} }));
+    const plan = [];
+
+    for (const [wKey, members] of buckets) {
+      for (const player of members) {
+        const candidates = groupCounts.map((gc, idx) => ({
+          idx,
+          sameW: wKey.startsWith("__no_wilaya_") ? 0 : gc.wilayas[wKey] || 0,
+          total: gc.total,
+        }));
+        const minSameW = Math.min(...candidates.map((c) => c.sameW));
+        const step1 = candidates.filter((c) => c.sameW === minSameW);
+        const minTotal = Math.min(...step1.map((c) => c.total));
+        const step2 = cryptoShuffle(step1.filter((c) => c.total === minTotal));
+        const chosen = step2[0].idx;
+        groupCounts[chosen].total++;
+        if (!wKey.startsWith("__no_wilaya_")) {
+          groupCounts[chosen].wilayas[wKey] = (groupCounts[chosen].wilayas[wKey] || 0) + 1;
+        }
+        plan.push({ player, groupIdx: chosen });
+      }
+    }
+    return cryptoShuffle(plan);
+  }
+
+  function countWilayaCollisions(groups) {
+    let collisions = 0;
+    for (const g of groups || []) {
+      const seen = {};
+      for (const p of g.players || []) {
+        const key = normWilaya(p.wilaya);
+        if (!key) continue;
+        seen[key] = (seen[key] || 0) + 1;
+        if (seen[key] > 1) collisions++;
+      }
+    }
+    return collisions;
+  }
+
+  function buildGroupsWilayaAware(players, prefix) {
+    const numGroups = Math.max(1, Math.round(players.length / 4));
     const groups = Array.from({ length: numGroups }, (_, idx) => ({
       id: `${prefix}${idx + 1}`,
       name: `المجموعة ${ARABIC_LETTERS[idx] || idx + 1}`,
       players: [],
       matches: [],
     }));
-    orderedPlayers.forEach((p, idx) => {
-      const g = groups[idx % numGroups];
+    const plan = planWilayaSeparatedDraw(players, numGroups);
+    for (const item of plan) {
+      const g = groups[item.groupIdx];
       const seed = g.players.length + 1;
-      g.players.push({ id: `${g.id}-${seed}`, seed, name: p.name, wilaya: p.wilaya || "" });
-    });
+      g.players.push({ id: `${g.id}-${seed}`, seed, name: item.player.name, wilaya: item.player.wilaya || "" });
+    }
     for (const g of groups) g.matches = generateRoundRobinMatches(g.id, g.players);
     return groups;
   }
@@ -347,6 +637,36 @@
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
     document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
     document.getElementById(`view-${viewName}`).classList.add("active");
+    if (viewName === "chat") renderChat();
+  }
+
+  function renderLiveGroupBoardHtml(groups) {
+    if (!groups || !groups.length) return "";
+    return `
+      <div class="live-groups-board">
+        ${groups
+          .map(
+            (g) => `
+              <div class="live-group-card">
+                <h4><span>${esc(g.name)}</span><span>${g.players.length}</span></h4>
+                <div class="live-group-list">
+                  ${g.players
+                    .map(
+                      (p) => `
+                        <div class="live-player-chip">
+                          <span>${esc(p.name)}</span>
+                          <span class="chip-w">${esc(p.wilaya || "")}</span>
+                        </div>
+                      `
+                    )
+                    .join("")}
+                </div>
+              </div>
+            `
+          )
+          .join("")}
+      </div>
+    `;
   }
 
   async function runElectronicDraw(animated) {
@@ -358,60 +678,237 @@
 
     isDrawing = true;
     const prefix = activeDivision === "men" ? "M" : "W";
-    const shuffled = cryptoShuffle(presentPlayers);
-    const numGroups = Math.max(1, Math.round(shuffled.length / 4));
+    const numGroups = Math.max(1, Math.round(presentPlayers.length / 4));
+    const plan = planWilayaSeparatedDraw(presentPlayers, numGroups);
+    const runId = makeVerificationCode();
     const spotlight = document.getElementById("draw-spotlight");
     const spName = document.getElementById("spotlight-name");
     const spMeta = document.getElementById("spotlight-meta");
     const bar = document.getElementById("draw-progress-bar");
+    const liveBoard = document.getElementById("live-groups-board-wrap");
+
+    const drawnGroups = Array.from({ length: numGroups }, (_, idx) => ({
+      id: `${prefix}${idx + 1}`,
+      name: `المجموعة ${ARABIC_LETTERS[idx] || idx + 1}`,
+      players: [],
+      matches: [],
+    }));
 
     if (animated && spotlight && spName && spMeta && bar) {
       spotlight.classList.add("rolling");
-      const drawnGroups = Array.from({ length: numGroups }, (_, idx) => ({
-        id: `${prefix}${idx + 1}`,
-        name: `المجموعة ${ARABIC_LETTERS[idx] || idx + 1}`,
-        players: [],
-        matches: [],
-      }));
-      for (let i = 0; i < shuffled.length; i++) {
+      if (broadcastDrawEnabled && ownerToken) {
+        div.drawLive = {
+          active: true,
+          phase: "rolling",
+          runId,
+          drawnAt: new Date().toISOString(),
+          total: plan.length,
+          currentIndex: 0,
+          currentPlayer: null,
+          currentGroupName: "",
+          groups: drawnGroups,
+        };
+        publishStateToGitHub(true);
+      }
+
+      for (let i = 0; i < plan.length; i++) {
         for (let t = 0; t < 4; t++) {
-          spName.textContent = shuffled[(i + t) % shuffled.length].name;
-          spMeta.textContent = "جارٍ السحب العشوائي...";
-          await new Promise((r) => setTimeout(r, 65));
+          const fake = plan[(i + t) % plan.length].player;
+          spName.textContent = fake.name;
+          spMeta.textContent = "جارٍ السحب العشوائي وفصل الولايات...";
+          playChime(320 + t * 55, 0.045);
+          await new Promise((r) => setTimeout(r, 70));
         }
-        const player = shuffled[i];
-        const g = drawnGroups[i % numGroups];
+        const { player, groupIdx } = plan[i];
+        const g = drawnGroups[groupIdx];
         const seed = g.players.length + 1;
         g.players.push({ id: `${g.id}-${seed}`, seed, name: player.name, wilaya: player.wilaya || "" });
+
         spName.textContent = `🎯 ${player.name}${player.wilaya ? ` (${player.wilaya})` : ""}`;
-        spMeta.textContent = `→ ${g.name} • (${i + 1} / ${shuffled.length})`;
-        bar.style.width = `${Math.round(((i + 1) / shuffled.length) * 100)}%`;
-        await new Promise((r) => setTimeout(r, 260));
+        spMeta.textContent = `→ ${g.name} • (${i + 1} / ${plan.length})`;
+        bar.style.width = `${Math.round(((i + 1) / plan.length) * 100)}%`;
+        if (liveBoard) liveBoard.innerHTML = renderLiveGroupBoardHtml(drawnGroups);
+        playChime(587 + (groupIdx % 4) * 70, 0.11);
+
+        if (broadcastDrawEnabled && ownerToken && ((i + 1) % 3 === 0 || i === plan.length - 1)) {
+          div.drawLive = {
+            active: i < plan.length - 1,
+            phase: i === plan.length - 1 ? "done" : "rolling",
+            runId,
+            drawnAt: new Date().toISOString(),
+            total: plan.length,
+            currentIndex: i + 1,
+            currentPlayer: player,
+            currentGroupName: g.name,
+            groups: drawnGroups,
+          };
+          await publishStateToGitHub(true);
+        }
+        await new Promise((r) => setTimeout(r, 300));
       }
       for (const g of drawnGroups) g.matches = generateRoundRobinMatches(g.id, g.players);
       div.groups = drawnGroups;
       spotlight.classList.remove("rolling");
     } else {
-      div.groups = buildGroupsFromOrder(shuffled, prefix);
+      for (const { player, groupIdx } of plan) {
+        const g = drawnGroups[groupIdx];
+        const seed = g.players.length + 1;
+        g.players.push({ id: `${g.id}-${seed}`, seed, name: player.name, wilaya: player.wilaya || "" });
+      }
+      for (const g of drawnGroups) g.matches = generateRoundRobinMatches(g.id, g.players);
+      div.groups = drawnGroups;
     }
 
+    const collisions = countWilayaCollisions(div.groups);
     div.knockout = {};
+    div.drawLive = {
+      active: false,
+      phase: "done",
+      runId,
+      drawnAt: new Date().toISOString(),
+      total: plan.length,
+      currentIndex: plan.length,
+      currentPlayer: null,
+      currentGroupName: "",
+      groups: div.groups,
+    };
     div.drawMeta = {
       drawnAt: new Date().toISOString(),
-      verificationCode: makeVerificationCode(),
-      totalPlayers: shuffled.length,
+      verificationCode: runId,
+      totalPlayers: plan.length,
       groupCount: div.groups.length,
+      wilayaCollisions: collisions,
       mode: animated ? "قرعة مباشرة أمام الجمهور" : "قرعة إلكترونية سريعة",
     };
+
     isDrawing = false;
+    launchConfetti();
+    playChime(784, 0.16);
+    saveDraftIfOwner();
+    if (broadcastDrawEnabled && ownerToken) await publishStateToGitHub(true);
+    render();
+    showToast(
+      collisions === 0
+        ? `✅ تمت القرعة بدون أي تكرار لنفس الولاية داخل المجموعات! (رمز: ${runId})`
+        : `✅ تمت القرعة بأقل تكرار ممكن للولايات (${collisions})! (رمز: ${runId})`
+    );
+  }
+
+  // === Soft Delete & Restore preserving player points/results ===
+  function findPlayerMatchSnapshot(div, playerName, playerWilaya) {
+    const found = { group: null, playerObj: null, groupMatches: [], koMatches: {} };
+    for (const g of div.groups || []) {
+      const p = g.players.find((x) => x.name === playerName && (x.wilaya || "") === (playerWilaya || ""));
+      if (p) {
+        found.group = g;
+        found.playerObj = { ...p };
+        found.groupMatches = g.matches.filter((m) => m.p1 === p.id || m.p2 === p.id).map((m) => ({ ...m }));
+        break;
+      }
+    }
+    return found;
+  }
+
+  function softDeletePlayer(idx) {
+    const div = state[activeDivision];
+    const p = div.roster[idx];
+    if (!p) return;
+
+    const snap = findPlayerMatchSnapshot(div, p.name, p.wilaya);
+    const record = {
+      archiveId: makeVerificationCode(),
+      deletedAt: new Date().toISOString(),
+      name: p.name,
+      wilaya: p.wilaya || "",
+      present: p.present !== false,
+      fromGroupId: snap.group ? snap.group.id : null,
+      fromGroupName: snap.group ? snap.group.name : null,
+      playerObj: snap.playerObj,
+      savedMatches: snap.groupMatches,
+    };
+
+    if (snap.group && snap.playerObj) {
+      snap.group.players = snap.group.players.filter((x) => x.id !== snap.playerObj.id);
+      snap.group.matches = snap.group.matches.filter((m) => m.p1 !== snap.playerObj.id && m.p2 !== snap.playerObj.id);
+    }
+    div.roster.splice(idx, 1);
+    div.deletedPlayers.push(record);
     saveDraftIfOwner();
     render();
-    showToast(`✅ تمت القرعة العشوائية (رمز التحقق: ${div.drawMeta.verificationCode}). اضغط «حفظ ونشر للجميع».`);
+    showToast(`تم نقل "${p.name}" إلى سلة الاسترجاع مع حفظ جميع نتائجه.`);
+  }
+
+  function restorePlayer(archiveId) {
+    const div = state[activeDivision];
+    const aIdx = div.deletedPlayers.findIndex((d) => d.archiveId === archiveId);
+    if (aIdx === -1) return;
+    const rec = div.deletedPlayers[aIdx];
+
+    div.roster.push({ name: rec.name, wilaya: rec.wilaya || "", present: rec.present !== false });
+
+    if (rec.fromGroupId && rec.playerObj) {
+      const g = div.groups.find((x) => x.id === rec.fromGroupId);
+      if (g) {
+        if (!g.players.some((x) => x.id === rec.playerObj.id)) {
+          g.players.push({ ...rec.playerObj });
+          g.players.sort((a, b) => a.seed - b.seed);
+        }
+        const existingIds = new Set(g.matches.map((m) => m.id));
+        for (const m of rec.savedMatches || []) {
+          if (!existingIds.has(m.id)) {
+            g.matches.push({ ...m });
+          }
+        }
+        g.matches.sort((a, b) => a.round - b.round || a.id.localeCompare(b.id));
+      }
+    }
+
+    div.deletedPlayers.splice(aIdx, 1);
+    saveDraftIfOwner();
+    render();
+    showToast(`✅ تم استرجاع "${rec.name}" مع كامل نقاطه ونتائجه السابقة!`);
+  }
+
+  function addPlayerSmart(name, wilaya) {
+    const div = state[activeDivision];
+    div.roster.push({ name, wilaya, present: true });
+
+    // If draw already exists, insert into best group (avoiding same wilaya) and add new fixtures
+    if (div.groups.length > 0) {
+      const wKey = normWilaya(wilaya);
+      const scored = div.groups.map((g, idx) => ({
+        idx,
+        sameW: wKey ? g.players.filter((p) => normWilaya(p.wilaya) === wKey).length : 0,
+        total: g.players.length,
+      }));
+      scored.sort((a, b) => a.sameW - b.sameW || a.total - b.total);
+      const target = div.groups[scored[0].idx];
+      const maxSeed = target.players.reduce((m, p) => Math.max(m, p.seed || 0), 0);
+      const newId = `${target.id}-${maxSeed + 1}-${Date.now().toString(36).slice(-2)}`;
+      const newPlayer = { id: newId, seed: maxSeed + 1, name, wilaya };
+      const existingOpponents = [...target.players];
+      target.players.push(newPlayer);
+      existingOpponents.forEach((opp, i) => {
+        target.matches.push({
+          id: `${target.id}-ADD-${newId}-${i + 1}`,
+          round: Math.min(3, i + 1),
+          p1: newId,
+          p2: opp.id,
+          result: null,
+        });
+      });
+      showToast(`تمت إضافة "${name}" وتوزيعه في ${target.name} (مع مراعاة عدم تكرار الولاية).`);
+    } else {
+      showToast(`تمت إضافة "${name}".`);
+    }
+    saveDraftIfOwner();
+    render();
   }
 
   function renderStats(summary) {
     document.getElementById("badge-men").textContent = state.men.roster.length;
     document.getElementById("badge-women").textContent = state.women.roster.length;
+    updateChatBadges();
     const div = state[activeDivision];
     const pct = summary.totalMatches ? Math.round((summary.playedMatches / summary.totalMatches) * 100) : 0;
 
@@ -428,115 +925,188 @@
     const div = state[activeDivision];
     const divTitle = activeDivision === "men" ? "الذكور" : "الإناث";
     const rosterLocked = div.groups.length > 0;
-    const canEditRoster = isOwner && !rosterLocked;
+    const isLiveNow = Boolean(div.drawLive?.active);
+
+    const collisions = rosterLocked ? countWilayaCollisions(div.groups) : 0;
+    const wilayaPillHtml = rosterLocked
+      ? `<span class="wilaya-status-pill ${collisions > 0 ? "warn" : ""}">${
+          collisions === 0 ? "🛡️ فصل الولايات: ممتاز (0 تكرار)" : `🛡️ فصل الولايات: أقل تكرار ممكن (${collisions})`
+        }</span>`
+      : `<span class="wilaya-status-pill">🛡️ نظام فصل الولايات مفعّل تلقائيًا</span>`;
 
     const drawMetaHtml = div.drawMeta
       ? `<span class="draw-meta-pill">✅ آخر قرعة: ${new Date(div.drawMeta.drawnAt).toLocaleString("ar-DZ")} • رمز التحقق: ${esc(div.drawMeta.verificationCode)}</span>`
-      : `<span class="draw-meta-pill">⏳ تأكد من الحضور ثم أجرِ القرعة — الإضافة والحذف متاح الآن</span>`;
+      : `<span class="draw-meta-pill">⏳ تأكد من الحضور ثم أجرِ القرعة — الإضافة والحذف متاح للمالك</span>`;
 
     const drawControlsHtml = isOwner
       ? `<div class="draw-controls no-print">
-           <button id="btn-draw-live" class="btn btn-accent" type="button" ${summary.presentCount < 4 ? "disabled" : ""}>🎲 إجراء قرعة مباشرة أمام الجمهور</button>
+           <label class="draw-toggle-label"><input type="checkbox" id="chk-broadcast-draw" ${broadcastDrawEnabled ? "checked" : ""} /> بث مباشر للمتصفحات</label>
+           <button id="btn-sound-toggle" class="btn btn-light" type="button">${soundEnabled ? "🔊 الصوت" : "🔇 كتم"}</button>
+           <button id="btn-draw-live" class="btn btn-accent" type="button" ${summary.presentCount < 4 ? "disabled" : ""}>🎲 قرعة مباشرة أمام الجمهور</button>
            <button id="btn-draw-fast" class="btn btn-light" type="button" ${summary.presentCount < 4 ? "disabled" : ""}>⚡ قرعة سريعة</button>
-           ${rosterLocked ? `<button id="btn-clear-draw" class="btn btn-danger-outline" type="button">🔓 مسح القرعة وإعادة فتح القائمة</button>` : ""}
+           ${rosterLocked ? `<button id="btn-clear-draw" class="btn btn-danger-outline" type="button">🔓 مسح القرعة</button>` : ""}
          </div>`
       : "";
 
     const rowsHtml = div.roster.length
       ? div.roster
-          .map(
-            (p, idx) => `
+          .map((p, idx) => {
+            const snap = rosterLocked ? findPlayerMatchSnapshot(div, p.name, p.wilaya) : null;
+            const grpLabel = snap?.group ? `<span class="q-tag leader">${esc(snap.group.name)}</span>` : "";
+            return `
               <tr class="${p.present === false ? "absent-row" : ""}">
                 <td><span class="rank-pill">${idx + 1}</span></td>
-                <td class="name-col"><span class="player-name">${esc(p.name)}</span></td>
+                <td class="name-col"><div class="player-name-cell"><span class="player-name">${esc(p.name)}</span>${grpLabel}</div></td>
                 <td>${esc(p.wilaya || "—")}</td>
                 <td>
-                  <button class="att-btn ${p.present !== false ? "present" : "absent"}" data-att-idx="${idx}" type="button" ${canEditRoster ? "" : "disabled"}>
+                  <button class="att-btn ${p.present !== false ? "present" : "absent"}" data-att-idx="${idx}" type="button" ${isOwner && !rosterLocked ? "" : "disabled"}>
                     ${p.present !== false ? "حاضر ✓" : "غائب ×"}
                   </button>
                 </td>
-                ${canEditRoster ? `<td class="no-print"><button class="roster-del" data-del-idx="${idx}" type="button" title="حذف قبل القرعة">×</button></td>` : ""}
+                ${
+                  isOwner
+                    ? `<td class="no-print"><button class="roster-del-btn" data-del-idx="${idx}" type="button">🗑 حذف</button></td>`
+                    : ""
+                }
               </tr>
-            `
-          )
+            `;
+          })
           .join("")
-      : `<tr><td colspan="${canEditRoster ? 5 : 4}" style="padding:20px;color:#4f6477">لا توجد أسماء مسجلة في فئة ${divTitle} بعد.</td></tr>`;
+      : `<tr><td colspan="${isOwner ? 5 : 4}" style="padding:20px;color:#4f6477">لا توجد أسماء مسجلة في فئة ${divTitle} بعد.</td></tr>`;
 
-    const sideHtml = canEditRoster
+    const sideHtml = isOwner
       ? `
         <div class="card setup-card">
-          <h2>إضافة أو حذف اللاعبين قبل القرعة (${divTitle})</h2>
-          <p class="setup-hint">سجّل اللاعبين وأكّد حضورهم (حاضر/غائب). يدخل <strong>الحاضرون فقط</strong> في القرعة، وتُقفل القائمة تلقائيًا بعدها.</p>
+          <h2>إضافة أو تعديل اللاعبين (${divTitle})</h2>
+          <p class="setup-hint">${
+            rosterLocked
+              ? "يمكنك إضافة لاعب جديد حتى بعد القرعة (سيُوزّع تلقائيًا على مجموعة لا تضم ولايته إن أمكن). كما يمكنك حذف أي لاعب واسترجاعه لاحقًا مع نقاطه ونتائجه."
+              : "سجّل اللاعبين وأكّد حضورهم. توزّع القرعة أبناء الولاية الواحدة على مجموعات مختلفة تلقائيًا."
+          }</p>
           <div class="setup-form">
             <div class="roster-form-row">
               <input id="roster-add-name" class="roster-input" type="text" placeholder="الاسم الكامل" />
-              <input id="roster-add-wilaya" class="roster-input" type="text" placeholder="الولاية (اختياري)" />
+              <input id="roster-add-wilaya" class="roster-input" type="text" placeholder="الولاية" />
               <button id="btn-roster-add" class="btn btn-primary" type="button">+ إضافة</button>
             </div>
-            <textarea id="roster-bulk-input" placeholder="لصق قائمة كاملة دفعة واحدة (اسم في كل سطر):
+            ${
+              !rosterLocked
+                ? `
+                  <textarea id="roster-bulk-input" placeholder="لصق قائمة كاملة دفعة واحدة (اسم في كل سطر):
 أحمد بن علي - بسكرة
 محمد مرابط - الجزائر"></textarea>
-            <div style="display:flex;flex-wrap:wrap;gap:8px">
-              <button id="btn-roster-bulk" class="btn btn-outline" type="button">استبدال القائمة بالنص أعلاه</button>
-              <button id="btn-roster-append" class="btn btn-outline" type="button">إضافة النص للقائمة الحالية</button>
-            </div>
+                  <div style="display:flex;flex-wrap:wrap;gap:8px">
+                    <button id="btn-roster-bulk" class="btn btn-outline" type="button">استبدال القائمة</button>
+                    <button id="btn-roster-append" class="btn btn-outline" type="button">إضافة النص للقائمة</button>
+                  </div>
+                `
+                : `<div style="margin-top:8px"><button id="btn-goto-groups" class="btn btn-primary" type="button">عرض المجموعات والجولات ←</button></div>`
+            }
           </div>
-        </div>
-      `
-      : isOwner && rosterLocked
-      ? `
-        <div class="card setup-card">
-          <h2>🔒 القائمة مغلقة بعد القرعة</h2>
-          <p class="setup-hint">تم توزيع اللاعبين الحاضرين على <strong>${div.groups.length} مجموعات</strong>. لإضافة أو حذف لاعبين، اضغط «🔓 مسح القرعة وإعادة فتح القائمة» أعلاه.</p>
-          <div style="margin-top:12px"><button id="btn-goto-groups" class="btn btn-primary" type="button">عرض المجموعات والجولات ←</button></div>
         </div>
       `
       : `
         <div class="card setup-card">
           <h2>شفافية الحضور والقرعة</h2>
-          <p class="setup-hint">تعرض هذه الصفحة القائمة الاسمية وحالة الحضور الرسمية لفئة <strong>${divTitle}</strong>. التعديل وإجراء القرعة محصوران بصاحب المشروع فقط قبل بدء الدورة.</p>
+          <p class="setup-hint">تعرض هذه الصفحة القائمة الاسمية الرسمية لفئة <strong>${divTitle}</strong>. عند بدء القرعة المباشرة ستظهر النتائج والمؤثرات لحظيًا على هاتفك ومتصفحك.</p>
           ${rosterLocked ? `<div style="margin-top:12px"><button id="btn-goto-groups" class="btn btn-primary" type="button">عرض المجموعات والجولات ←</button></div>` : ""}
         </div>
       `;
+
+    const archiveHtml =
+      isOwner && div.deletedPlayers.length > 0
+        ? `
+          <div class="card deleted-archive-card">
+            <div class="section-head">
+              <h2>↺ سلة الاسترجاع — اللاعبون المحذوفون (${div.deletedPlayers.length})</h2>
+              <p>استرجاع أي لاعب يُعيد اسمه ومجموعته وجميع نقاطه ونتائجه فورًا.</p>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>#</th><th class="name-col">الاسم واللقب</th><th>الولاية</th><th>المجموعة السابقة</th><th>المباريات المحفوظة</th><th>إجراء</th></tr></thead>
+                <tbody>
+                  ${div.deletedPlayers
+                    .map(
+                      (d, i) => `
+                        <tr>
+                          <td>${i + 1}</td>
+                          <td class="name-col"><strong>${esc(d.name)}</strong></td>
+                          <td>${esc(d.wilaya || "—")}</td>
+                          <td>${esc(d.fromGroupName || "قبل القرعة")}</td>
+                          <td>${(d.savedMatches || []).filter((m) => m.result).length} نتيجة</td>
+                          <td><button class="restore-btn" data-restore-id="${esc(d.archiveId)}" type="button">↺ استرجاع</button></td>
+                        </tr>
+                      `
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `
+        : "";
+
+    const spotlightGroups = isLiveNow ? div.drawLive.groups : div.groups;
+    const spotlightTitle = isLiveNow
+      ? `🔴 مباشر الآن: ${div.drawLive.currentPlayer ? div.drawLive.currentPlayer.name : "جارٍ السحب..."}`
+      : rosterLocked
+      ? "✅ تم توزيع اللاعبين على المجموعات مع فصل الولايات"
+      : summary.presentCount >= 4
+      ? "جاهز لبدء القرعة الإلكترونية المباشرة"
+      : "أضف 4 لاعبين حاضرين على الأقل";
+    const spotlightMeta = isLiveNow
+      ? `${div.drawLive.currentGroupName ? `→ ${div.drawLive.currentGroupName} • ` : ""}${div.drawLive.currentIndex} / ${div.drawLive.total}`
+      : rosterLocked
+      ? `${div.groups.length} مجموعات • اضغط «المجموعات والجولات» لمشاهدة الجدول`
+      : `سيُوزّع ${summary.presentCount} لاعبًا حاضرًا عشوائيًا بدون جمع نفس الولاية`;
 
     container.innerHTML = `
       <div class="draw-stage">
         <div class="draw-stage-head">
           <div>
-            <h2>🎲 منصة القرعة الإلكترونية — تنس الطاولة (${divTitle})</h2>
-            <p>الحاضرون: <strong>${summary.presentCount}</strong> من أصل <strong>${div.roster.length}</strong> • عشوائية تشفيرية عادلة</p>
+            <h2>${isLiveNow ? '<span class="live-dot"></span> ' : ""}🎲 منصة القرعة الإلكترونية — تنس الطاولة (${divTitle})</h2>
+            <p>الحاضرون: <strong>${summary.presentCount}</strong> من أصل <strong>${div.roster.length}</strong> • عشوائية تشفيرية + فصل الولايات</p>
           </div>
           ${drawControlsHtml}
         </div>
-        <div id="draw-spotlight" class="draw-spotlight">
-          <div id="spotlight-name" class="spotlight-name">${rosterLocked ? "✅ تم توزيع اللاعبين على المجموعات" : summary.presentCount >= 4 ? "جاهز لبدء القرعة الإلكترونية" : "أضف 4 لاعبين حاضرين على الأقل"}</div>
-          <div id="spotlight-meta" class="spotlight-meta">${rosterLocked ? `${div.groups.length} مجموعات • اضغط «المجموعات والجولات» لمشاهدة الجدول` : `سيُوزّع ${summary.presentCount} لاعبًا حاضرًا عشوائيًا عند بدء القرعة`}</div>
+        <div id="draw-spotlight" class="draw-spotlight ${isLiveNow ? "rolling" : ""}">
+          <div id="spotlight-name" class="spotlight-name">${esc(spotlightTitle)}</div>
+          <div id="spotlight-meta" class="spotlight-meta">${esc(spotlightMeta)}</div>
         </div>
-        <div class="draw-progress"><div id="draw-progress-bar" class="draw-progress-bar" style="width:${rosterLocked ? "100%" : "0%"}"></div></div>
-        ${drawMetaHtml}
+        <div class="draw-progress"><div id="draw-progress-bar" class="draw-progress-bar" style="width:${
+          isLiveNow && div.drawLive.total ? Math.round((div.drawLive.currentIndex / div.drawLive.total) * 100) : rosterLocked ? "100" : "0"
+        }%"></div></div>
+        <div id="live-groups-board-wrap">${renderLiveGroupBoardHtml(spotlightGroups)}</div>
+        ${drawMetaHtml}${wilayaPillHtml}
       </div>
 
       <div class="roster-grid">
         <div class="card">
           <div class="section-head">
             <h2>القائمة الاسمية الرسمية (${divTitle})</h2>
-            <p>${summary.presentCount} حاضر • ${rosterLocked ? "🔒 مغلقة بعد القرعة" : "🟢 مفتوحة قبل القرعة"}</p>
+            <p>${summary.presentCount} حاضر • ${rosterLocked ? "موزعون على المجموعات" : "مفتوحة قبل القرعة"}</p>
           </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>#</th><th class="name-col">الاسم واللقب</th><th>الولاية</th><th>الحضور</th>${canEditRoster ? `<th class="no-print">حذف</th>` : ""}</tr></thead>
+              <thead><tr><th>#</th><th class="name-col">الاسم واللقب</th><th>الولاية</th><th>الحضور</th>${isOwner ? `<th class="no-print">حذف</th>` : ""}</tr></thead>
               <tbody>${rowsHtml}</tbody>
             </table>
           </div>
         </div>
         ${sideHtml}
       </div>
+      ${archiveHtml}
     `;
 
     const gotoBtn = document.getElementById("btn-goto-groups");
     if (gotoBtn) gotoBtn.addEventListener("click", () => switchToView("groups"));
 
     if (isOwner) {
+      const bcChk = document.getElementById("chk-broadcast-draw");
+      if (bcChk) bcChk.addEventListener("change", () => (broadcastDrawEnabled = bcChk.checked));
+      const sndBtn = document.getElementById("btn-sound-toggle");
+      if (sndBtn) sndBtn.addEventListener("click", () => { soundEnabled = !soundEnabled; render(); });
+
       const liveBtn = document.getElementById("btn-draw-live");
       const fastBtn = document.getElementById("btn-draw-fast");
       const clearBtn = document.getElementById("btn-clear-draw");
@@ -544,68 +1114,78 @@
       if (fastBtn) fastBtn.addEventListener("click", () => runElectronicDraw(false));
       if (clearBtn) {
         clearBtn.addEventListener("click", () => {
-          if (!confirm("هل تريد مسح القرعة وإعادة فتح القائمة لإضافة أو حذف اللاعبين؟")) return;
-          div.groups = []; div.knockout = {}; div.drawMeta = null;
-          saveDraftIfOwner(); render();
-          showToast("تم مسح القرعة وإعادة فتح القائمة.");
+          openConfirmModal(
+            "هل تريد مسح القرعة الحالية وإعادة فتح القائمة من جديد؟",
+            "سيتم مسح توزيع المجموعات ونتائجها الحالية فقط (الأسماء تبقى محفوظة).",
+            () => {
+              div.groups = []; div.knockout = {}; div.drawMeta = null; div.drawLive = null;
+              saveDraftIfOwner(); render();
+              showToast("تم مسح القرعة وإعادة فتح القائمة.");
+            }
+          );
         });
       }
 
-      if (canEditRoster) {
-        document.getElementById("btn-roster-add").addEventListener("click", () => {
-          const name = document.getElementById("roster-add-name").value.trim();
-          const wilaya = document.getElementById("roster-add-wilaya").value.trim();
-          if (!name) return showToast("أدخل اسم اللاعب(ة) أولًا.");
-          div.roster.push({ name, wilaya, present: true });
-          saveDraftIfOwner(); render();
-          showToast(`تمت إضافة "${name}".`);
-        });
+      document.getElementById("btn-roster-add").addEventListener("click", () => {
+        const name = document.getElementById("roster-add-name").value.trim();
+        const wilaya = document.getElementById("roster-add-wilaya").value.trim();
+        if (!name) return showToast("أدخل اسم اللاعب(ة) أولًا.");
+        addPlayerSmart(name, wilaya);
+      });
 
-        const parseBulk = () =>
-          (document.getElementById("roster-bulk-input").value || "")
-            .split(/\r?\n/)
-            .map((l) => l.trim())
-            .filter(Boolean)
-            .map((line) => {
-              const parts = line.split(/[-–—,]/).map((s) => s.trim());
-              return { name: parts[0], wilaya: parts[1] || "", present: true };
-            });
-
-        document.getElementById("btn-roster-bulk").addEventListener("click", () => {
-          const parsed = parseBulk();
-          if (!parsed.length) return showToast("الصق قائمة الأسماء أولًا.");
-          div.roster = parsed;
-          saveDraftIfOwner(); render();
-          showToast(`تم تحديث القائمة (${parsed.length}).`);
-        });
-
-        document.getElementById("btn-roster-append").addEventListener("click", () => {
-          const parsed = parseBulk();
-          if (!parsed.length) return showToast("الصق قائمة الأسماء أولًا.");
-          div.roster.push(...parsed);
-          saveDraftIfOwner(); render();
-          showToast(`تمت إضافة ${parsed.length} مشارك(ة).`);
-        });
-
-        container.querySelectorAll("[data-att-idx]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            const p = div.roster[Number(btn.dataset.attIdx)];
-            if (!p) return;
-            p.present = p.present === false;
-            saveDraftIfOwner(); render();
+      const bulkBtn = document.getElementById("btn-roster-bulk");
+      const appendBtn = document.getElementById("btn-roster-append");
+      const parseBulk = () =>
+        (document.getElementById("roster-bulk-input")?.value || "")
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .map((line) => {
+            const parts = line.split(/[-–—,]/).map((s) => s.trim());
+            return { name: parts[0], wilaya: parts[1] || "", present: true };
           });
-        });
+      if (bulkBtn) bulkBtn.addEventListener("click", () => {
+        const parsed = parseBulk();
+        if (!parsed.length) return showToast("الصق قائمة الأسماء أولًا.");
+        div.roster = parsed; saveDraftIfOwner(); render();
+        showToast(`تم تحديث القائمة (${parsed.length}).`);
+      });
+      if (appendBtn) appendBtn.addEventListener("click", () => {
+        const parsed = parseBulk();
+        if (!parsed.length) return showToast("الصق قائمة الأسماء أولًا.");
+        div.roster.push(...parsed); saveDraftIfOwner(); render();
+        showToast(`تمت إضافة ${parsed.length} مشارك(ة).`);
+      });
 
-        container.querySelectorAll("[data-del-idx]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            const idx = Number(btn.dataset.delIdx);
-            const removed = div.roster[idx];
-            div.roster.splice(idx, 1);
-            saveDraftIfOwner(); render();
-            if (removed) showToast(`تم حذف "${removed.name}".`);
-          });
+      container.querySelectorAll("[data-att-idx]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const p = div.roster[Number(btn.dataset.attIdx)];
+          if (!p) return;
+          p.present = p.present === false;
+          saveDraftIfOwner(); render();
         });
-      }
+      });
+
+      container.querySelectorAll("[data-del-idx]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const idx = Number(btn.dataset.delIdx);
+          const p = div.roster[idx];
+          if (!p) return;
+          const snap = rosterLocked ? findPlayerMatchSnapshot(div, p.name, p.wilaya) : null;
+          const savedCount = snap ? snap.groupMatches.filter((m) => m.result).length : 0;
+          openConfirmModal(
+            `هل أنت متأكد من حذف «${p.name}»؟`,
+            `<strong>الاسم:</strong> ${esc(p.name)}<br><strong>الولاية:</strong> ${esc(p.wilaya || "—")}${
+              snap?.group ? `<br><strong>المجموعة:</strong> ${esc(snap.group.name)}` : ""
+            }<br><strong>نتائج محفوظة:</strong> ${savedCount} مباراة — <em>ستعود كاملة مع نقاطه فور استرجاعه من سلة الاسترجاع.</em>`,
+            () => softDeletePlayer(idx)
+          );
+        });
+      });
+
+      container.querySelectorAll("[data-restore-id]").forEach((btn) => {
+        btn.addEventListener("click", () => restorePlayer(btn.dataset.restoreId));
+      });
     }
   }
 
@@ -865,6 +1445,201 @@
     }
   }
 
+  // === Group Chat Renderer ===
+  function renderChat() {
+    const container = document.getElementById("view-chat");
+    if (!container) return;
+    const myId = getOrCreateVisitorId();
+    const savedProfile = (() => {
+      try { return JSON.parse(localStorage.getItem(VISITOR_PROFILE_KEY) || "{}"); } catch { return {}; }
+    })();
+    const isBanned = !isOwner && chatState.bannedVisitorIds.includes(myId);
+
+    const msgsHtml = chatState.messages.length
+      ? chatState.messages
+          .map((m) => {
+            const isOwnerMsg = m.role === "owner";
+            const isMine = m.meta?.visitorId === myId && !isOwnerMsg;
+            const ownerMetaHtml =
+              isOwner && m.meta
+                ? `
+                  <div class="chat-meta-owner">
+                    <span class="chat-meta-chip">ID: ${esc(m.meta.visitorId || "—")}</span>
+                    ${m.meta.contact ? `<span class="chat-meta-chip">تواصل: ${esc(m.meta.contact)}</span>` : ""}
+                    <span class="chat-meta-chip">${esc(m.meta.screen || "—")}</span>
+                    <span class="chat-meta-chip">${esc(m.meta.timezone || "—")}</span>
+                    <span class="chat-meta-chip">${esc(m.meta.language || "—")}</span>
+                    <span class="chat-meta-chip">${esc((m.meta.platform || "").slice(0, 28))}</span>
+                    <span class="chat-meta-chip" title="${esc(m.meta.userAgent || "")}">${esc((m.meta.userAgent || "").slice(0, 42))}…</span>
+                  </div>
+                  <div class="chat-mod-actions">
+                    <button class="roster-del-btn" data-chat-del="${esc(m.id)}" type="button">🗑 حذف الرسالة</button>
+                    ${
+                      m.meta.visitorId && !isOwnerMsg
+                        ? `<button class="btn btn-outline" style="padding:3px 8px;font-size:0.74rem" data-chat-ban="${esc(m.meta.visitorId)}" type="button">${
+                            chatState.bannedVisitorIds.includes(m.meta.visitorId) ? "رفع الحظر" : "🚫 حظر المرسل"
+                          }</button>`
+                        : ""
+                    }
+                  </div>
+                `
+                : "";
+            return `
+              <div class="chat-bubble ${isOwnerMsg ? "owner-msg" : isMine ? "mine-msg" : ""}">
+                <div class="chat-bubble-head">
+                  <div>
+                    <span class="chat-sender">${esc(m.senderName || "زائر")}</span>
+                    ${isOwnerMsg ? `<span class="chat-role-badge">المنظم / المالك</span>` : ""}
+                  </div>
+                  <span class="chat-time">${new Date(m.createdAt).toLocaleString("ar-DZ")}</span>
+                </div>
+                <p class="chat-text">${esc(m.text)}</p>
+                ${ownerMetaHtml}
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="chat-empty">لا توجد رسائل بعد. شارك تساؤلك أو اقتراحك بخصوص الدورة!</div>`;
+
+    const ownerPanelHtml = isOwner
+      ? `
+        <div class="card" style="padding:16px">
+          <h3 style="margin:0 0 8px;color:var(--primary-dark)">🛡️ لوحة إشراف الدردشة (خاصة بالمالك)</h3>
+          <p class="chat-notice" style="margin-bottom:10px">تظهر معلومات المرسل التقنية ووسيلة التواصل لك وحدك فقط (<strong>${OWNER_EMAIL}</strong>) لمتابعة التجاوزات وحفظ الآداب العامة.</p>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <button id="btn-chat-publish" class="btn btn-primary" type="button">☁️ نشر ومزامنة الدردشة للجميع</button>
+            <label style="font-size:0.78rem;font-weight:700;color:var(--muted)">رابط خادم المزامنة الفورية (اختياري):</label>
+            <input id="chat-webhook-input" type="url" dir="ltr" placeholder="https://..." value="${esc(chatState.webhookUrl || "")}" style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:0.82rem" />
+            <button id="btn-save-webhook" class="btn btn-outline" type="button">حفظ رابط الخادم</button>
+            <button id="btn-chat-refresh" class="btn btn-outline" type="button">↻ تحديث الرسائل</button>
+          </div>
+        </div>
+      `
+      : `
+        <div class="card" style="padding:16px">
+          <h3 style="margin:0 0 8px;color:var(--primary-dark)">📜 ميثاق الدردشة الجماعية</h3>
+          <ul style="margin:0;padding-right:18px;font-size:0.84rem;color:var(--muted);line-height:1.8">
+            <li>علبة الدردشة مخصّصة للتساؤلات والاقتراحات البنّاءة حول الدورة.</li>
+            <li>يُرجى الالتزام بالآداب العامة والروح الرياضية.</li>
+            <li>تُحفظ معلومات المرسل تلقائيًا وتُتاح حصريًا لمالك المنصة (<strong>${OWNER_EMAIL}</strong>) لضمان الانضباط والتواصل عند اللزوم.</li>
+          </ul>
+          <div style="margin-top:12px">
+            <button id="btn-chat-refresh" class="btn btn-outline" type="button">↻ تحديث الرسائل</button>
+          </div>
+        </div>
+      `;
+
+    container.innerHTML = `
+      <div class="chat-layout">
+        <div class="card chat-card">
+          <div class="section-head">
+            <div>
+              <h2>💬 علبة الدردشة الجماعية (التساؤلات والاقتراحات)</h2>
+              <p>${chatState.messages.length} رسالة • مفتوحة لكل من يملك رابط البوابة</p>
+            </div>
+            <span class="chat-sync-status ${chatState.webhookUrl ? "live" : ""}">
+              ${chatState.webhookUrl ? "🟢 مزامنة فورية بين الأجهزة" : "🟡 محفوظة محليًا + مزامنة عند نشر المالك"}
+            </span>
+          </div>
+          <div id="chat-messages-box" class="chat-messages">${msgsHtml}</div>
+          <form id="chat-form" class="chat-composer">
+            ${
+              isBanned
+                ? `<div class="chat-empty" style="color:var(--danger);padding:12px">تم تقييد إمكانية الإرسال لهذا الجهاز من قِبل إدارة الدورة.</div>`
+                : `
+                  <div class="chat-composer-row">
+                    <input id="chat-name" type="text" placeholder="الاسم أو اللقب (مطلوب)" value="${esc(isOwner ? "إدارة الدورة (المالك)" : savedProfile.name || "")}" required />
+                    <input id="chat-contact" type="text" placeholder="بريد إلكتروني أو هاتف (اختياري — يُعرض للمالك فقط)" value="${esc(savedProfile.contact || "")}" />
+                  </div>
+                  <textarea id="chat-text" placeholder="اكتب سؤالك أو اقتراحك هنا..." required></textarea>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                    <span class="chat-notice">بإرسالك توافق على حفظ بيانات الجلسة تلقائيًا لدى مالك المشروع فقط (${OWNER_EMAIL}).</span>
+                    <button class="btn btn-primary" type="submit">📤 إرسال الرسالة</button>
+                  </div>
+                `
+            }
+          </form>
+        </div>
+        ${ownerPanelHtml}
+      </div>
+    `;
+
+    const msgBox = document.getElementById("chat-messages-box");
+    if (msgBox) msgBox.scrollTop = msgBox.scrollHeight;
+
+    const refBtn = document.getElementById("btn-chat-refresh");
+    if (refBtn) refBtn.addEventListener("click", () => fetchChatState().then(() => showToast("تم تحديث الدردشة.")));
+
+    const form = document.getElementById("chat-form");
+    if (form && !isBanned) {
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const senderName = document.getElementById("chat-name").value.trim();
+        const contact = document.getElementById("chat-contact").value.trim();
+        const text = document.getElementById("chat-text").value.trim();
+        if (!senderName || !text) return;
+        localStorage.setItem(VISITOR_PROFILE_KEY, JSON.stringify({ name: senderName, contact }));
+
+        const msg = {
+          id: `M-${Date.now().toString(36)}-${makeVerificationCode().slice(0, 4)}`,
+          senderName,
+          text,
+          role: isOwner ? "owner" : "visitor",
+          createdAt: new Date().toISOString(),
+          meta: collectVisitorMeta(contact),
+        };
+        chatState.messages.push(msg);
+        const locals = loadLocalChat();
+        locals.push(msg);
+        saveLocalChat(locals);
+        updateChatBadges();
+        renderChat();
+
+        if (chatState.webhookUrl) {
+          fetch(chatState.webhookUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "post", message: msg }),
+          }).catch(() => {});
+        }
+        if (isOwner && ownerToken) {
+          showToast("تم إضافة الرسالة — اضغط «نشر ومزامنة الدردشة» لتثبيتها للجميع.");
+        } else {
+          showToast("تم إرسال رسالتك بنجاح.");
+        }
+      });
+    }
+
+    if (isOwner) {
+      const pubBtn = document.getElementById("btn-chat-publish");
+      if (pubBtn) pubBtn.addEventListener("click", publishChatToGitHub);
+      const saveWh = document.getElementById("btn-save-webhook");
+      if (saveWh) saveWh.addEventListener("click", () => {
+        chatState.webhookUrl = document.getElementById("chat-webhook-input").value.trim();
+        showToast("تم تحديث رابط الخادم — اضغط «نشر ومزامنة الدردشة».");
+      });
+      container.querySelectorAll("[data-chat-del]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.chatDel;
+          chatState.messages = chatState.messages.filter((m) => m.id !== id);
+          saveLocalChat(loadLocalChat().filter((m) => m.id !== id));
+          updateChatBadges(); renderChat();
+          showToast("تم حذف الرسالة (اضغط «نشر ومزامنة» لتحديث النسخة العامة).");
+        });
+      });
+      container.querySelectorAll("[data-chat-ban]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const vid = btn.dataset.chatBan;
+          const idx = chatState.bannedVisitorIds.indexOf(vid);
+          if (idx === -1) chatState.bannedVisitorIds.push(vid);
+          else chatState.bannedVisitorIds.splice(idx, 1);
+          renderChat();
+          showToast(idx === -1 ? "تم حظر هذا المرسل محليًا." : "تم رفع الحظر عن المرسل.");
+        });
+      });
+    }
+  }
+
   function render() {
     const summary = computeDivisionSummary(state[activeDivision]);
     renderStats(summary);
@@ -872,7 +1647,27 @@
     renderGroups(summary);
     renderQualifiers(summary);
     renderKnockout(summary);
+    if (activeView === "chat") renderChat();
   }
+
+  // Confirm Modal Listeners
+  const confirmModal = document.getElementById("confirm-modal");
+  document.getElementById("btn-confirm-no").addEventListener("click", () => {
+    pendingConfirmAction = null;
+    confirmModal.classList.add("hidden");
+  });
+  document.getElementById("btn-confirm-yes").addEventListener("click", () => {
+    const fn = pendingConfirmAction;
+    pendingConfirmAction = null;
+    confirmModal.classList.add("hidden");
+    if (typeof fn === "function") fn();
+  });
+  confirmModal.addEventListener("click", (e) => {
+    if (e.target === confirmModal) {
+      pendingConfirmAction = null;
+      confirmModal.classList.add("hidden");
+    }
+  });
 
   // Owner Auth Modal
   const modal = document.getElementById("owner-modal");
@@ -894,10 +1689,10 @@
   document.getElementById("btn-owner-cancel").addEventListener("click", () => modal.classList.add("hidden"));
   document.getElementById("btn-owner-confirm").addEventListener("click", async () => {
     const candidate = tokenInput.value.trim();
-    if (!candidate) return (modalErr.textContent = "أدخل رمز GitHub أولًا.");
+    if (!candidate) return (modalErr.textContent = "أدخل رمز الدخول أولًا.");
     modalErr.textContent = "جارٍ التحقق من الصلاحية...";
     if (!(await verifyOwnerToken(candidate))) {
-      return (modalErr.textContent = "الرمز غير صالح أو لا يملك صلاحية التعديل على هذا المستودع.");
+      return (modalErr.textContent = "الرمز غير صالح أو لا يملك صلاحية الإدارة.");
     }
     ownerToken = candidate; isOwner = true;
     localStorage.setItem(TOKEN_KEY, ownerToken);
@@ -906,21 +1701,21 @@
     showToast("✅ تم تفعيل وضع المالك بنجاح!");
   });
 
-  document.getElementById("btn-publish").addEventListener("click", publishStateToGitHub);
-  document.getElementById("btn-refresh").addEventListener("click", () => fetchOfficialState(true));
+  document.getElementById("btn-publish").addEventListener("click", () => publishStateToGitHub(false));
+  document.getElementById("btn-refresh").addEventListener("click", () => { fetchOfficialState(true); fetchChatState(); });
 
-  // QR Share Modal & Copy Link
-  const SITE_URL = `https://${REPO_OWNER}.github.io/${REPO_NAME}/`;
+  // Masked Link Copy & QR Modal (does not print raw GitHub URL in visible UI)
   const qrModal = document.getElementById("qr-modal");
   async function copySiteLink() {
+    const url = window.location.href.split("#")[0];
     try {
-      await navigator.clipboard.writeText(SITE_URL);
-      showToast("✅ تم نسخ رابط الموقع!");
+      await navigator.clipboard.writeText(url);
+      showToast("✅ تم نسخ رابط البوابة!");
     } catch {
       const tmp = document.createElement("input");
-      tmp.value = SITE_URL; document.body.appendChild(tmp); tmp.select();
+      tmp.value = url; document.body.appendChild(tmp); tmp.select();
       document.execCommand("copy"); document.body.removeChild(tmp);
-      showToast("✅ تم نسخ رابط الموقع!");
+      showToast("✅ تم نسخ رابط البوابة!");
     }
   }
   document.getElementById("btn-share-qr").addEventListener("click", () => qrModal.classList.remove("hidden"));
@@ -928,6 +1723,21 @@
   qrModal.addEventListener("click", (e) => { if (e.target === qrModal) qrModal.classList.add("hidden"); });
   document.getElementById("btn-copy-link").addEventListener("click", copySiteLink);
   document.getElementById("btn-modal-copy-link").addEventListener("click", copySiteLink);
+
+  // Chat quick openers
+  document.getElementById("btn-open-chat").addEventListener("click", () => switchToView("chat"));
+  document.getElementById("chat-fab").addEventListener("click", () => switchToView("chat"));
+  document.getElementById("btn-watch-live").addEventListener("click", () => {
+    const liveDiv = state.men.drawLive?.active ? "men" : state.women.drawLive?.active ? "women" : activeDivision;
+    activeDivision = liveDiv;
+    document.querySelectorAll(".seg-btn").forEach((b) => {
+      const on = b.dataset.division === liveDiv;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    switchToView("roster");
+    render();
+  });
 
   // Switchers
   document.querySelectorAll(".seg-btn").forEach((btn) => {
@@ -971,14 +1781,25 @@
   document.getElementById("btn-print").addEventListener("click", () => window.print());
   document.getElementById("btn-reset").addEventListener("click", () => {
     if (!isOwner) return;
-    if (!confirm("هل تريد إعادة ضبط جميع البيانات إلى البداية؟")) return;
-    state = createEmptyState();
-    saveDraftIfOwner(); render();
-    showToast("تمت إعادة الضبط محليًا.");
+    openConfirmModal(
+      "هل تريد إعادة ضبط جميع البيانات إلى البداية؟",
+      "سيتم مسح جميع اللاعبين والنتائج محليًا حتى تضغط «حفظ ونشر للجميع».",
+      () => {
+        state = createEmptyState();
+        saveDraftIfOwner(); render();
+        showToast("تمت إعادة الضبط محليًا.");
+      }
+    );
   });
 
+  // Auto-poll every 4s for real-time draw & updates on viewers' phones/browsers
+  setInterval(() => {
+    if (document.hidden || isDrawing) return;
+    fetchOfficialState(false, true);
+  }, 4000);
+
   (async () => {
-    await fetchOfficialState(false);
+    await Promise.all([fetchOfficialState(false), fetchChatState()]);
     if (ownerToken) {
       if (await verifyOwnerToken(ownerToken)) {
         isOwner = true;
