@@ -6,7 +6,7 @@
   const CHAT_PATH = "chat.json";
   const TOKEN_KEY = "biskra_tt_owner_token_v1";
   const OWNER_SESSION_KEY = "biskra_tt_owner_session_v1";
-  const OWNER_PIN_HASH = "6e8e71276123796cacaaa7f4a2148404b4d17edafed7ee544631523a0f2931ca";
+  const OWNER_PIN_HASH = "7a5cc775104a67d41119e56c6905880868daf7d718f790a542207eed5d03ef81";
   const DRAFT_KEY = "biskra_tt_owner_draft_v1";
   const VISITOR_ID_KEY = "biskra_tt_visitor_id_v1";
   const VISITOR_PROFILE_KEY = "biskra_tt_visitor_profile_v1";
