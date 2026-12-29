@@ -205,15 +205,79 @@
     document.getElementById("confirm-modal").classList.remove("hidden");
   }
 
+  function normalizePinInput(raw) {
+    return String(raw || "")
+      .replace(/[\u200e\u200f\u202a-\u202e\s]/g, "")
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632))
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776))
+      .toUpperCase();
+  }
+
+  function sha256Fallback(ascii) {
+    function rrot(v, n) { return (v >>> n) | (v << (32 - n)); }
+    const mathPow = Math.pow, maxWord = mathPow(2, 32), l = ascii.length;
+    let i, j, result = "";
+    const words = [], asciiBitLength = l * 8;
+    const hash = [], k = [];
+    let primeCounter = 0;
+    const isComposite = {};
+    for (let candidate = 2; primeCounter < 64; candidate++) {
+      if (!isComposite[candidate]) {
+        for (i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+        hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
+        k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
+      }
+    }
+    ascii += "\x80";
+    while ((ascii.length % 64) - 56) ascii += "\x00";
+    for (i = 0; i < ascii.length; i++) {
+      j = ascii.charCodeAt(i);
+      if (j >> 8) return "";
+      words[i >> 2] |= j << (((3 - i) % 4) * 8);
+    }
+    words[words.length] = (asciiBitLength / maxWord) | 0;
+    words[words.length] = asciiBitLength;
+    for (j = 0; j < words.length; ) {
+      const w = words.slice(j, (j += 16));
+      const oldHash = hash.slice(0);
+      for (i = 0; i < 64; i++) {
+        const w15 = w[i - 15], w2 = w[i - 2];
+        const a = hash[0], e = hash[4];
+        const t1 = hash[7] + (rrot(e, 6) ^ rrot(e, 11) ^ rrot(e, 25)) + ((e & hash[5]) ^ (~e & hash[6])) + k[i] +
+          (w[i] = i < 16 ? w[i] : (w[i - 16] + (rrot(w15, 7) ^ rrot(w15, 18) ^ (w15 >>> 3)) + w[i - 7] + (rrot(w2, 17) ^ rrot(w2, 19) ^ (w2 >>> 10))) | 0);
+        const t2 = (rrot(a, 2) ^ rrot(a, 13) ^ rrot(a, 22)) + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+        hash.unshift((t1 + t2) | 0);
+        hash[4] = (hash[4] + t1) | 0;
+        hash.pop();
+      }
+      for (i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;
+    }
+    for (i = 0; i < 8; i++) {
+      for (j = 3; j + 1; j--) {
+        const b = (hash[i] >> (j * 8)) & 255;
+        result += (b < 16 ? "0" : "") + b.toString(16);
+      }
+    }
+    return result;
+  }
+
   async function sha256Hex(str) {
-    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
-    return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+    if (window.crypto && window.crypto.subtle) {
+      try {
+        const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
+        return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+      } catch {
+        // fallback below
+      }
+    }
+    return sha256Fallback(unescape(encodeURIComponent(str)));
   }
 
   async function verifyOwnerPin(candidate) {
-    if (!candidate) return false;
+    const clean = normalizePinInput(candidate);
+    if (!clean) return false;
     try {
-      return (await sha256Hex(candidate.trim().toUpperCase())) === OWNER_PIN_HASH;
+      return (await sha256Hex(clean)) === OWNER_PIN_HASH;
     } catch {
       return false;
     }
@@ -1721,6 +1785,9 @@
     modal.classList.remove("hidden"); tokenInput.focus();
   });
   document.getElementById("btn-owner-cancel").addEventListener("click", () => modal.classList.add("hidden"));
+  tokenInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); document.getElementById("btn-owner-confirm").click(); }
+  });
   document.getElementById("btn-owner-confirm").addEventListener("click", async () => {
     const candidate = tokenInput.value.trim();
     if (!candidate) return (modalErr.textContent = "أدخل رمز المالك السريع أو رمز النشر.");
